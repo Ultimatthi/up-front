@@ -43,6 +43,8 @@ LINE_COLOR = arcade.color.WHITE
 DROP_COLOR = (255, 255, 255, 18) # row under the dragged units
 MOVE_SPEED = 15 # cards glide to their place (higher = faster)
 HOVER_ENLARGE = 1.05 # card under the mouse, as in the game
+DRAG_DISTANCE = 5 # mouse movement before a press becomes a drag
+PLACED_COLOR = (100, 110, 115, 255) # tree entries with all units placed
 
 # Row header
 LABEL_COLOR = (160, 170, 175, 255)
@@ -160,7 +162,10 @@ class EditorView(arcade.View):
         # Built texts by content (building one is slow)
         self.text_cache = {}
 
-        # Dragging: units, a tree entry or a whole row
+        # A press on a unit, tree entry or row becomes a drag once the mouse has moved
+        self.pressed_node = None
+        self.pressed_row = None
+        self.drag_started = False
         self.dragged_cards = []
         self.dragged_node = None
         self.dragged_row = None
@@ -480,14 +485,18 @@ class EditorView(arcade.View):
             arcade.draw_sprite(card)
             self.draw_selection_frame(card)
 
-        # Tree on the right (not scrolled)
+        # Tree on the right (not scrolled); entries with all units placed are dimmed
         tree_left = self.window.width - TREE_WIDTH
         arcade.draw_lrbt_rectangle_filled(tree_left, self.window.width, 0, self.window.height, PANEL_COLOR)
+        placed_ids = [card.id for card in self.units]
         for index, (label, depth, path, unit_ids, kind) in enumerate(self.tree_items()):
             y = self.window.height - 50 + self.tree_scroll - index * TREE_LINE - TREE_LINE / 2
             if kind == "folder":
                 label = ("▾ " if path in self.tree_open else "▸ ") + label
-            self.draw_text(label, tree_left + 20 + depth * 24, y, 16 - depth)
+            color = arcade.color.WHITE
+            if all(unit_id in placed_ids for unit_id in unit_ids):
+                color = PLACED_COLOR
+            self.draw_text(label, tree_left + 20 + depth * 24, y, 16 - depth, color)
 
         # Save bar: scenario buttons, nation of the units, name field and save button
         scenario_rects, name_rect, button_rect = self.save_bar_rects()
@@ -639,7 +648,7 @@ class EditorView(arcade.View):
         # Tree entry
         item = self.tree_item_at(x, y)
         if item is not None:
-            self.dragged_node = item
+            self.pressed_node = item
             return
         if x >= self.window.width - TREE_WIDTH:
             return
@@ -647,7 +656,7 @@ class EditorView(arcade.View):
         # Stats block of a row (covers scrolled units)
         group = self.row_at(y)
         if group is not None and x <= 20 + STATS_WIDTH:
-            self.dragged_row = group
+            self.pressed_row = group
             return
 
         # Click on the background clears the selection
@@ -657,11 +666,10 @@ class EditorView(arcade.View):
             return
         card = cards[-1]
 
-        # The unit joins the selection; all selected units are dragged
+        # The unit joins the selection (all selected units are dragged later)
         self.pressed_was_selected = card in self.selected
         if not self.pressed_was_selected:
             self.selected.append(card)
-        self.dragged_cards = list(self.selected)
         self.pressed_card = card
 
 
@@ -669,6 +677,18 @@ class EditorView(arcade.View):
     def on_mouse_drag(self, x, y, dx, dy, buttons, modifiers):
 
         self.mouse_position = (x, y)
+
+        # Only a moved mouse turns the press into a drag
+        if not self.drag_started:
+            distance = abs(x - self.press_position[0]) + abs(y - self.press_position[1])
+            if distance <= DRAG_DISTANCE:
+                return
+            self.drag_started = True
+            self.dragged_node = self.pressed_node
+            self.dragged_row = self.pressed_row
+            if self.pressed_card is not None:
+                self.dragged_cards = list(self.selected)
+
         for card in self.dragged_cards:
             card.center_x += dx
             card.center_y += dy
@@ -681,12 +701,11 @@ class EditorView(arcade.View):
 
         in_tree = x >= self.window.width - TREE_WIDTH
         group = self.row_at(y)
-        moved = abs(x - self.press_position[0]) + abs(y - self.press_position[1]) > 5
+        moved = self.drag_started
 
         # Tree entry: a click opens a folder or loads an allocation, a drop on a row adds its units
-        if self.dragged_node is not None:
-            label, depth, path, unit_ids, kind = self.dragged_node
-            self.dragged_node = None
+        if self.pressed_node is not None:
+            label, depth, path, unit_ids, kind = self.pressed_node
             if moved:
                 if group is not None and not in_tree:
                     self.add_units(unit_ids, group)
@@ -696,7 +715,7 @@ class EditorView(arcade.View):
                 self.load_allocation(path)
 
         # Units: into a row at the drop position, back on the tree removes them
-        if self.dragged_cards:
+        if self.pressed_card is not None:
             cards = self.dragged_cards
             if moved:
                 self.selected = []
@@ -715,15 +734,20 @@ class EditorView(arcade.View):
                 index = self.drop_index(group, x)
                 for offset, card in enumerate(cards):
                     self.rows[group].insert(index + offset, card)
-            self.dragged_cards = []
 
         # Row: swap with the row it is dropped on
-        if self.dragged_row is not None:
-            source = self.dragged_row
-            self.dragged_row = None
+        if self.pressed_row is not None:
+            source = self.pressed_row
             if group is not None and group != source:
                 self.rows[source], self.rows[group] = self.rows[group], self.rows[source]
 
+        self.pressed_node = None
+        self.pressed_row = None
+        self.pressed_card = None
+        self.dragged_node = None
+        self.dragged_row = None
+        self.dragged_cards = []
+        self.drag_started = False
         self.clamp_scrolling()
         self.layout_units()
         self.update_hover()
